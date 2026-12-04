@@ -1,6 +1,16 @@
 
+from typing import Any, Dict
+from fastapi.responses import StreamingResponse
+from report_generator import generate_auto_fix_pdf
+
 from io import BytesIO
 from typing import Any, Dict
+
+import requests
+from auto_fixer import auto_fix_html
+
+import base64
+from playwright.sync_api import sync_playwright
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, HttpUrl
 
 from scanner import scan_website
-from axe_scanner import run_axe_scan
+from axe_scanner import run_axe_scan, run_axe_scan_html
 from report_generator import generate_accessibility_pdf
 
 from database import (
@@ -29,12 +39,14 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
+  allow_origins=[
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -332,16 +344,12 @@ def scan_url(request: ScanRequest):
     save_scan(result)
 
     return result
-
-
 @app.get("/history")
 def history():
     return get_all_scans()
 
-
 @app.get("/history/{scan_id}")
-def history_item(scan_id: int):
-
+def get_one_scan(scan_id: int):
     scan = get_scan_by_id(scan_id)
 
     if scan is None:
@@ -352,61 +360,138 @@ def history_item(scan_id: int):
 
     return scan
 
+def capture_before_after_screenshots(url: str, corrected_html: str):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
 
-@app.delete("/history/{scan_id}")
-def remove_history_item(scan_id: int):
-
-    deleted = delete_scan(scan_id)
-
-    if not deleted:
-        raise HTTPException(
-            status_code=404,
-            detail="Scan not found."
+        page = browser.new_page(
+            viewport={"width": 1440, "height": 1000}
         )
 
+        # Capture the original website
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        before_image = page.screenshot(full_page=True)
+
+        # Load the corrected HTML on the same website URL
+        page.set_content(
+            corrected_html,
+            wait_until="domcontentloaded",
+            timeout=30000
+        )
+        after_image = page.screenshot(full_page=True)
+
+        browser.close()
+
     return {
-        "message": "Scan deleted successfully."
+        "before_screenshot": base64.b64encode(before_image).decode("utf-8"),
+        "after_screenshot": base64.b64encode(after_image).decode("utf-8")
     }
+@app.post("/auto-fix")
+def auto_fix_website(request: ScanRequest):
 
-
-@app.delete("/history")
-def remove_all_history():
-
-    clear_all_scans()
-
-    return {
-        "message": "Scan history cleared successfully."
-    }
-
-
-@app.post("/download-report")
-def download_report(scan_data: Dict[str, Any]):
+    url = str(request.url)
 
     try:
-        pdf_result = generate_accessibility_pdf(scan_data)
+        response = requests.get(
+            url,
+            timeout=20,
+            headers={"User-Agent": "Mozilla/5.0"}
+        )
 
-        if isinstance(pdf_result, bytes):
-            pdf_bytes = pdf_result
+        response.raise_for_status()
 
-        elif hasattr(pdf_result, "getvalue"):
-            pdf_bytes = pdf_result.getvalue()
+        content_type = response.headers.get(
+            "content-type", ""
+        ).lower()
 
-        else:
-            raise TypeError(
-                "PDF generator must return bytes or a BytesIO object."
+        if "text/html" not in content_type:
+            raise HTTPException(
+                status_code=422,
+                detail="The URL did not return an HTML webpage."
             )
+        
 
-        return StreamingResponse(
-            BytesIO(pdf_bytes),
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition":
-                    'attachment; filename="accessibility_report.pdf"'
-            },
+        html = response.text
+
+        # Automatically correct the HTML
+        result = auto_fix_html(html)
+
+        # Scan the corrected HTML
+        corrected_scan = run_axe_scan_html(
+            result["corrected_html"]
+        )
+
+        corrected_violations = corrected_scan.get(
+            "violations", []
+        )
+
+        corrected_severity_counts = {
+            "critical": 0,
+            "serious": 0,
+            "moderate": 0,
+            "minor": 0
+        }
+
+        for issue in corrected_violations:
+            severity = get_issue_severity(issue)
+            corrected_severity_counts[severity] += 1
+
+        corrected_score = calculate_score(
+            corrected_severity_counts
+        )
+
+        # Capture before and after screenshots
+        screenshots = capture_before_after_screenshots(
+            url,
+            result["corrected_html"]
+        )
+
+        return {
+            "url": url,
+            "success": True,
+            "original_html": html,
+            "corrected_html": result["corrected_html"],
+            "corrected_scan": corrected_scan,
+            "corrected_score": corrected_score,
+            "corrected_severity_counts": corrected_severity_counts,
+            "before_screenshot": screenshots["before_screenshot"],
+            "after_screenshot": screenshots["after_screenshot"],
+            "fixed_issues": result["fixed_issues"],
+            "manual_issues": result["manual_issues"],
+            "total_fixed": result["total_fixed"],
+            "total_manual": result["total_manual"]
+        }
+
+    except HTTPException:
+        raise
+
+    except requests.RequestException as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not retrieve website: {str(error)}"
         )
 
     except Exception as error:
         raise HTTPException(
             status_code=500,
-            detail=f"PDF generation failed: {str(error)}"
+            detail=f"Automatic correction failed: {str(error)}"
+        )
+
+@app.post("/auto-fix-report")
+def download_auto_fix_report(data: Dict[str, Any]):
+    try:
+        pdf_bytes = generate_auto_fix_pdf(data)
+
+        return StreamingResponse(
+            BytesIO(pdf_bytes),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": "attachment; filename=accessibility_auto_fix_report.pdf"
+            }
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not generate PDF report: {str(error)}"
         )

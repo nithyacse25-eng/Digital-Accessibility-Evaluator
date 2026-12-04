@@ -351,3 +351,48 @@ def run_axe_scan(url):
                 browser.close()
             except Exception:
                 pass
+
+
+def run_axe_scan_html(html):
+    """
+    Run axe-core accessibility testing on corrected HTML.
+    """
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+
+            try:
+                page = browser.new_page()
+
+                page.set_content(
+                    html,
+                    wait_until="domcontentloaded"
+                )
+
+                axe = Axe()
+                result = axe.run(page)
+
+                response = result.response
+                response = add_recommendations(response)
+
+                response["scan_success"] = True
+                response["access_blocked"] = False
+
+                return response
+
+            finally:
+                browser.close()
+
+    except Exception as e:
+        return {
+            "scan_success": False,
+            "access_blocked": False,
+            "error": str(e),
+            "violations": [],
+            "passes": [],
+            "incomplete": []
+        }
+
+
+
+    

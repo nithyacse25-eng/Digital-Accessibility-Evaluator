@@ -795,6 +795,10 @@ function App() {
   const [comparisonLoading, setComparisonLoading] = useState(false);
 
   const [pdfLoading, setPdfLoading] = useState(false);
+  const [autoFixLoading, setAutoFixLoading] = useState(false);
+  const [autoFixResult, setAutoFixResult] = useState(null);
+  const [zoomedScreenshot, setZoomedScreenshot] = useState(null);
+  const [autoFixError, setAutoFixError] = useState("");
 
 
   // -------------------------------------------------------
@@ -900,7 +904,102 @@ function App() {
       setLoading(false);
     }
   };
+  // -------------------------------------------------------
+// AUTOMATICALLY FIX WEBSITE
+// -------------------------------------------------------
 
+const autoFixWebsite = async () => {
+
+  const targetUrl = result?.url || url;
+
+  if (!targetUrl) {
+    setAutoFixError("Please scan a website first.");
+    return;
+  }
+
+  setAutoFixLoading(true);
+  setAutoFixError("");
+  setAutoFixResult(null);
+
+  try {
+    const response = await fetch(`${API_URL}/auto-fix`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ url: targetUrl }),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.detail || "Automatic correction failed."
+      );
+    }
+
+    setAutoFixResult(data);
+
+  } catch (err) {
+    setAutoFixError(err.message);
+
+  } finally {
+    setAutoFixLoading(false);
+  }
+};
+
+const downloadAutoFixPDF = async () => {
+  try {
+    const response = await fetch(`${API_URL}/auto-fix-report`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ...autoFixResult,
+        original_score: score,
+        original_severity_counts: severityCounts,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error("Could not generate PDF report.");
+    }
+
+    const blob = await response.blob();
+    const downloadUrl = window.URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = "accessibility_auto_fix_report.pdf";
+    link.click();
+
+    window.URL.revokeObjectURL(downloadUrl);
+  } catch (error) {
+    console.error(error);
+    alert(error.message);
+  }
+};
+  const downloadFixedHtml = () => {
+  if (!autoFixResult?.corrected_html) return;
+
+  const blob = new Blob(
+    [autoFixResult.corrected_html],
+    { type: "text/html" }
+  );
+
+  const objectUrl = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = objectUrl;
+  link.download = "accessibility-improved.html";
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  window.URL.revokeObjectURL(objectUrl);
+};
 
   // -------------------------------------------------------
   // OPEN A SAVED SCAN
@@ -1536,6 +1635,15 @@ function App() {
                     >
                       View Issues
                     </button>
+                    <button
+                        onClick={autoFixWebsite}
+                        disabled={autoFixLoading}
+                        className="rounded-lg bg-purple-600 px-5 py-3 font-semibold hover:bg-purple-500 disabled:opacity-50"
+                        >
+                        {autoFixLoading ? "Fixing..." : "Auto-Fix Website"}
+                        </button>
+                    
+  
 
                     <button
                       onClick={downloadPdf}
@@ -1553,6 +1661,273 @@ function App() {
 
 
                 {/* SCORE */}
+                {/* ENLARGED SCREENSHOT POPUP */}
+{zoomedScreenshot && (
+  <div
+    className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-6"
+    onClick={() => setZoomedScreenshot(null)}
+  >
+    <button
+      onClick={() => setZoomedScreenshot(null)}
+      className="absolute right-6 top-4 text-4xl font-bold text-white"
+      aria-label="Close enlarged screenshot"
+    >
+      &times;
+    </button>
+
+    <img
+      src={zoomedScreenshot}
+      alt="Enlarged website screenshot"
+      onClick={(event) => event.stopPropagation()}
+      className="max-h-[90vh] max-w-[95vw] rounded-lg border-2 border-white object-contain"
+    />
+  </div>
+)}
+                {/* AUTO-FIX RESULTS */}
+
+{autoFixError && (
+  <div
+    role="alert"
+    className="mb-6 rounded-xl border border-red-700 bg-red-950/40 p-4 text-red-300"
+  >
+    {autoFixError}
+  </div>
+)}
+
+{autoFixResult && (
+  <SectionCard className="mb-6">
+
+    <h3 className="text-2xl font-bold">
+      Automatic Correction Results
+    </h3>
+
+    <div className="mt-4 flex flex-wrap gap-4">
+      <p className="text-emerald-400">
+        Automatically fixed: {autoFixResult.total_fixed}
+      </p>
+
+      <p className="text-amber-400">
+        Needs manual attention: {autoFixResult.total_manual}
+      </p>
+    </div>
+
+    <button
+      onClick={downloadFixedHtml}
+      className="mt-5 rounded-lg bg-emerald-600 px-5 py-3 font-semibold hover:bg-emerald-500"
+    >
+      Download Corrected HTML
+    </button>
+    <button
+  onClick={downloadAutoFixPDF}
+  className="mt-3 rounded-lg bg-blue-600 px-5 py-3 font-semibold text-white hover:bg-blue-700"
+>
+  Download PDF Report
+</button>
+        <div className="mt-8">
+
+  <h4 className="mb-3 text-lg font-semibold">
+    Corrected Website Preview
+  </h4>
+
+  <iframe
+    title="Corrected Website Preview"
+    srcDoc={autoFixResult.corrected_html}
+    sandbox=""
+    className="w-full rounded-xl border border-slate-600 bg-white"
+    style={{ height: "600px" }}
+  />
+
+</div>
+
+
+{/* BEFORE AND AFTER SCORE COMPARISON */}
+<div className="mt-8 rounded-xl border border-blue-500/30 bg-slate-800/50 p-6">
+
+  <h3 className="mb-6 text-xl font-bold">
+    Accessibility Score Comparison
+  </h3>
+
+  <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+
+    <div className="rounded-xl bg-slate-900 p-5">
+      <p className="text-sm text-slate-400">
+        Original Score
+      </p>
+      <p className="mt-2 text-4xl font-bold text-red-400">
+        {score ?? "N/A"} / 100
+      </p>
+    </div>
+
+    <div className="rounded-xl bg-slate-900 p-5">
+      <p className="text-sm text-slate-400">
+        Corrected Score
+      </p>
+      <p className="mt-2 text-4xl font-bold text-green-400">
+        {autoFixResult.corrected_score ?? "N/A"} / 100
+      </p>
+    </div>
+
+    <div className="rounded-xl bg-slate-900 p-5">
+      <p className="text-sm text-slate-400">
+        Score Improvement
+      </p>
+      <p className="mt-2 text-4xl font-bold text-blue-400">
+        {typeof score === "number" &&
+        typeof autoFixResult.corrected_score === "number"
+          ? `${autoFixResult.corrected_score - score > 0 ? "+" : ""}${autoFixResult.corrected_score - score}`
+          : "N/A"}
+      </p>
+    </div>
+
+  </div>
+
+  <h4 className="mb-4 mt-8 font-semibold">
+    Accessibility Issues by Severity
+  </h4>
+
+  <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+
+    {["critical", "serious", "moderate", "minor"].map((severity) => (
+      <div key={severity} className="rounded-lg bg-slate-900 p-4">
+        <p className="capitalize text-slate-400">
+          {severity}
+        </p>
+
+        <p className="mt-2 text-xl font-bold">
+          {severityCounts[severity] ?? 0}
+          {" → "}
+          {autoFixResult.corrected_severity_counts?.[severity] ?? "N/A"}
+        </p>
+      </div>
+    ))}
+
+  </div>
+
+  <p className="mt-5 text-xs text-slate-400">
+    Scores are calculated using the same severity-based scoring formula.
+    Some accessibility issues may still require manual correction.
+  </p>
+
+</div>
+
+
+{/* CORRECTION SUMMARY */}
+<div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
+
+  {/* AUTOMATICALLY FIXED */}
+  <div className="rounded-xl border border-green-500/30 bg-slate-800/50 p-5">
+
+    <h3 className="mb-4 text-xl font-bold text-green-400">
+      Automatically Fixed ({autoFixResult.total_fixed})
+    </h3>
+
+    {autoFixResult.fixed_issues?.length > 0 ? (
+      autoFixResult.fixed_issues.map((item, index) => (
+        <div key={index} className="mb-3 rounded-lg bg-slate-900 p-4">
+          <p className="font-semibold text-white">
+            {item.issue}
+          </p>
+          <p className="mt-2 text-sm text-slate-300">
+            {item.fix}
+          </p>
+        </div>
+      ))
+    ) : (
+      <p className="text-slate-400">
+        No automatic corrections were made.
+      </p>
+    )}
+
+  </div>
+
+  {/* MANUAL CORRECTIONS */}
+  <div className="rounded-xl border border-orange-500/30 bg-slate-800/50 p-5">
+
+    <h3 className="mb-4 text-xl font-bold text-orange-400">
+      Needs Manual Attention ({autoFixResult.total_manual})
+    </h3>
+
+    
+{autoFixResult.manual_issues?.length > 0 ? (
+  autoFixResult.manual_issues.map((item, index) => (
+    <div key={index} className="mb-3 rounded-lg bg-slate-900 p-4">
+
+      <p className="font-semibold text-white">
+        {item.issue}
+      </p>
+
+      <p className="mt-2 text-xs text-slate-400">
+        Affected element:
+      </p>
+
+      <code className="mt-1 block break-all text-xs text-orange-300">
+        {item.element}
+      </code>
+
+      <p className="mt-3 text-sm font-semibold text-blue-300">
+        Recommended Fix:
+      </p>
+
+      <p className="mt-1 text-sm text-slate-300">
+        {item.recommendation || "Please review this issue manually."}
+      </p>
+
+    </div>
+  ))
+) : (
+  <p className="text-slate-400">
+    No manual corrections are required.
+  </p>
+)}
+
+  </div>
+
+</div>
+
+
+{/* BEFORE AND AFTER SCREENSHOT COMPARISON */}
+<div className="mt-10">
+  <h4 className="mb-5 text-xl font-bold">
+    Before vs After Accessibility Correction
+  </h4>
+
+  <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+
+    {/* BEFORE SCREENSHOT */}
+    <div className="rounded-xl border border-red-500/40 p-4">
+      <h5 className="mb-3 font-semibold text-red-400">
+        Before Correction
+      </h5>
+
+    <img
+  src={`data:image/png;base64,${autoFixResult.before_screenshot}`}
+  alt="Original website before accessibility correction"
+  onClick={(event) => setZoomedScreenshot(event.currentTarget.src)}
+  className="w-full cursor-zoom-in rounded-lg border-2 border-slate-500 hover:opacity-90"
+/>
+    </div>
+
+    {/* AFTER SCREENSHOT */}
+    <div className="rounded-xl border border-emerald-500/40 p-4">
+      <h5 className="mb-3 font-semibold text-emerald-400">
+        After Correction
+      </h5>
+
+     <img
+  src={`data:image/png;base64,${autoFixResult.after_screenshot}`}
+  alt="Website after automatic accessibility correction"
+  onClick={(event) => setZoomedScreenshot(event.currentTarget.src)}
+  className="w-full cursor-zoom-in rounded-lg border-2 border-emerald-500 hover:opacity-90"
+/>
+    </div>
+
+  </div>
+
+</div>
+
+
+  </SectionCard>
+)}
 
                 <SectionCard className="mb-6">
 
